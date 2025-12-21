@@ -171,7 +171,7 @@ router.post("/sync", async (req, res) => {
           AND payout_position = $2
         LIMIT 1
         `,
-        [circleId, round_number]
+        [circleId, current_round]
       );
 
       const recipient = recipientResult.rows[0];
