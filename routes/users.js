@@ -39,4 +39,73 @@ router.get('/:userId/circles', async (req, res) => {
   res.json(result.rows);
 });
 
+router.get("/activity/:wallet", async (req, res) => {
+  const { wallet } = req.params;
+  const client = await pool.connect();
+
+  try {
+    /* ---------- 1️⃣ Get user ---------- */
+    const userResult = await client.query(
+      `
+      SELECT id FROM users WHERE sui_address = $1
+      `,
+      [wallet]
+    );
+
+    if (userResult.rows.length === 0) {
+      return res.json({ activity: [] });
+    }
+
+    const userId = userResult.rows[0].id;
+
+    /* ---------- 2️⃣ Contributions ---------- */
+    const contributions = await client.query(
+      `
+      SELECT
+        'contribution' AS type,
+        c.circle_id,
+        cir.name AS circle_name,
+        c.round_number AS round,
+        c.amount,
+        c.created_at
+      FROM contributions c
+      JOIN circles cir ON cir.id = c.circle_id
+      WHERE c.user_id = $1
+      `,
+      [userId]
+    );
+
+    /* ---------- 3️⃣ Payouts ---------- */
+    const payouts = await client.query(
+      `
+      SELECT
+        'payout' AS type,
+        p.circle_id,
+        cir.name AS circle_name,
+        p.round_number AS round,
+        p.amount,
+        p.created_at
+      FROM payouts p
+      JOIN circles cir ON cir.id = p.circle_id
+      WHERE p.user_id = $1
+      `,
+      [userId]
+    );
+
+    /* ---------- 4️⃣ Merge & sort ---------- */
+    const activity = [...contributions.rows, ...payouts.rows].sort(
+      (a, b) => new Date(b.created_at) - new Date(a.created_at)
+    );
+
+    res.json({ activity });
+  } catch (err) {
+    console.error("Wallet activity error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  } finally {
+    client.release();
+  }
+});
+
+
+
 module.exports = router;
