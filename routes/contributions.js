@@ -85,7 +85,54 @@ router.post('/sync', async (req, res) => {
           circle.id,
         ]
       );
+     const recipientRes = await client.query(
+        `
+        SELECT user_id
+        FROM memberships
+        WHERE circle_id = $1
+          AND payout_position = $2
+        `,
+        [circle.id, round_number]
+      );
+
+      if (!recipientRes.rows.length) {
+        throw new Error('Payout recipient not found');
+      }
+
+      // 5b️⃣ Calculate payout amount
+      const membersCountRes = await client.query(
+        `SELECT COUNT(*) FROM memberships WHERE circle_id = $1`,
+        [circle.id]
+      );
+
+      const membersCount = Number(membersCountRes.rows[0].count);
+      const payoutAmount =
+        Number(circle.contribution_amount) * membersCount;
+
+      // 5c️⃣ Insert payout (idempotent)
+      await client.query(
+        `
+        INSERT INTO payouts (
+          circle_id,
+          user_id,
+          round_number,
+          amount,
+          
+          created_at
+        )
+        VALUES ($1,$2,$3,$4,NOW())
+        ON CONFLICT (circle_id, round_number) DO NOTHING
+        `,
+        [
+          circle.id,
+          recipientRes.rows[0].user_id,
+          round_number,
+          payoutAmount,
+          ,
+        ]
+      );
     }
+
 
     await client.query('COMMIT');
 
