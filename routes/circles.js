@@ -1,11 +1,7 @@
 const express = require("express");
 const pool = require("../db.js");
-const  {upsertUser}  = require("../utils/getUserByAddress.js");
+const { upsertUser } = require("../utils/getUserByAddress.js");
 const router = express.Router();
-
-
-
- 
 
 /**
  * Sync circle after Sui transaction
@@ -23,10 +19,6 @@ router.post("/sync", async (req, res) => {
     total_rounds,
     active,
     escrow_object_id,
-
-    payout_executed,
-    tx_digest,
-    round_number,
   } = req.body;
 
   if (!sui_object_id || !creator_address || !members?.length) {
@@ -44,7 +36,7 @@ router.post("/sync", async (req, res) => {
     /* ---------- 2️⃣ Normalize members ---------- */
     const normalizedMembers = [...members];
 
-    if (!normalizedMembers.some(m => m.address === creator_address)) {
+    if (!normalizedMembers.some((m) => m.address === creator_address)) {
       normalizedMembers.push({
         address: creator_address,
         name: "Creator",
@@ -100,7 +92,7 @@ router.post("/sync", async (req, res) => {
     for (let i = 0; i < payout_order.length; i++) {
       const wallet = payout_order[i];
       const userId = userMap.get(wallet);
-      const member = normalizedMembers.find(m => m.address === wallet);
+      const member = normalizedMembers.find((m) => m.address === wallet);
 
       if (!userId) continue;
 
@@ -124,43 +116,7 @@ router.post("/sync", async (req, res) => {
       );
     }
 
-    /* ---------- 6️⃣ Record payout ---------- */
-    if (payout_executed == true) {
-      const recipientRes = await client.query(
-        `
-        SELECT user_id
-        FROM memberships
-        WHERE circle_id = $1
-          AND payout_position = $2
-        `,
-        [circleId, current_round]
-      );
-
-      if (recipientRes.rows[0]) {
-        const amount = Number(contribution_amount) * normalizedMembers.length;
-
-        await client.query(
-          `
-          INSERT INTO payouts (
-            circle_id,
-            user_id,
-            round_number,
-            amount,
-            tx_digest
-          )
-          VALUES ($1,$2,$3,$4,$5)
-          ON CONFLICT (circle_id, round_number) DO NOTHING
-          `,
-          [
-            circleId,
-            recipientRes.rows[0].user_id,
-            round_number,
-            amount,
-            tx_digest,
-          ]
-        );
-      }
-    }
+    
 
     await client.query("COMMIT");
 
@@ -173,8 +129,6 @@ router.post("/sync", async (req, res) => {
     client.release();
   }
 });
-
-
 
 router.get("/:circleId", async (req, res) => {
   const { circleId } = req.params;
@@ -219,8 +173,8 @@ router.get("/:circleId", async (req, res) => {
     );
 
     const members = membersRes.rows;
-    const paid = members.filter(m => m.has_paid_current_round);
-    const unpaid = members.filter(m => !m.has_paid_current_round);
+    const paid = members.filter((m) => m.has_paid_current_round);
+    const unpaid = members.filter((m) => !m.has_paid_current_round);
 
     /* ---------- Contributions ---------- */
     const contributions = await client.query(
@@ -238,8 +192,8 @@ router.get("/:circleId", async (req, res) => {
         ON m.user_id = u.id
        AND m.circle_id = c.circle_id
       WHERE c.circle_id = $1
-      `
-      ,[circleId]
+      `,
+      [circleId]
     );
 
     /* ---------- Payouts ---------- */
@@ -279,8 +233,5 @@ router.get("/:circleId", async (req, res) => {
     client.release();
   }
 });
-
-
-
 
 module.exports = router;
