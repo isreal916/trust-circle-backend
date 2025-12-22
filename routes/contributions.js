@@ -24,7 +24,7 @@ async function upsertUser(client, wallet) {
   );
   return existingResult.rows[0];
 }
-router.post('/contribute/sync', async (req, res) => {
+router.post('/sync', async (req, res) => {
   const {
     sui_object_id,
     user_address,
@@ -89,24 +89,49 @@ router.post('/contribute/sync', async (req, res) => {
 
     // 5️⃣ If payout happened, advance round
     if (payout_executed === true) {
-      const nextRound = circle.current_round + 1;
-      const isCompleted = nextRound > circle.total_rounds;
+        
+  try {
+    // Validate and parse circle rounds
+    const currRound = Number(circle.current_round);
+    const totalRounds = Number(circle.total_rounds);
+    if (!Number.isInteger(currRound) || !Number.isInteger(totalRounds)) {
+      throw new Error(`Invalid circle round values: current=${circle.current_round}, total=${circle.total_rounds}`);
+    }
 
-      await client.query(
-        `
-        UPDATE circles
-        SET
-          current_round = $1,
-          active = $2
-        WHERE id = $3
-        `,
-        [
-          isCompleted ? circle.current_round : nextRound,
-          !isCompleted,
-          circle.id,
-        ]
-      );
-      
+    // Validate round_number (incoming)
+    const rn = Number(round_number);
+    if (!Number.isInteger(rn) || rn < 0) {
+      throw new Error(`Invalid round_number: ${round_number}`);
+    }
+
+    // Compute next round and active flag
+    const nextRound = currRound + 1;
+    const isCompleted = nextRound > totalRounds;
+
+    await client.query(
+      `
+      UPDATE circles
+      SET
+        current_round = $1,
+        active = $2
+      WHERE id = $3
+      `,
+      [
+        isCompleted ? currRound : nextRound,
+        !isCompleted,
+        circle.id,
+      ]
+    );
+
+
+    await client.query('COMMIT');
+  } catch (err) {
+    // rollback and rethrow or handle
+    await client.query('ROLLBACK');
+    // rethrow so your outer handler can handle the error same as before
+    throw err;
+  }
+
     }
 
     await client.query('COMMIT');
