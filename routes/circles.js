@@ -125,7 +125,7 @@ router.post("/sync", async (req, res) => {
     }
 
     /* ---------- 6️⃣ Record payout ---------- */
-    if (payout_executed === true) {
+    if (payout_executed == true) {
       const recipientRes = await client.query(
         `
         SELECT user_id
