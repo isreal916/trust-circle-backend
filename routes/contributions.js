@@ -1,9 +1,30 @@
 const express = require('express');
 let  pool  = require('../db.js');
 const router = express.Router();
-const {upsertUser} = require('../utils/getUserByAddress.js');
 
-router.post('/sync', async (req, res) => {
+async function upsertUser(client, wallet) {
+  // 1️⃣ Try to insert the user
+  const insertResult = await client.query(
+    `
+    INSERT INTO users (sui_address, created_at)
+    VALUES ($1, NOW())
+    ON CONFLICT (sui_address) DO NOTHING
+    RETURNING *
+    `,
+    [wallet]
+  );
+
+  // 2️⃣ If inserted, return it
+  if (insertResult.rows[0]) return insertResult.rows[0];
+
+  // 3️⃣ If already exists, fetch and return
+  const existingResult = await client.query(
+    `SELECT * FROM users WHERE sui_address = $1`,
+    [wallet]
+  );
+  return existingResult.rows[0];
+}
+router.post('/contribute/sync', async (req, res) => {
   const {
     sui_object_id,
     user_address,
@@ -85,54 +106,8 @@ router.post('/sync', async (req, res) => {
           circle.id,
         ]
       );
-     const recipientRes = await client.query(
-        `
-        SELECT user_id
-        FROM memberships
-        WHERE circle_id = $1
-          AND payout_position = $2
-        `,
-        [circle.id, round_number]
-      );
-
-      if (!recipientRes.rows.length) {
-        throw new Error('Payout recipient not found');
-      }
-
-      // 5b️⃣ Calculate payout amount
-      const membersCountRes = await client.query(
-        `SELECT COUNT(*) FROM memberships WHERE circle_id = $1`,
-        [circle.id]
-      );
-
-      const membersCount = Number(membersCountRes.rows[0].count);
-      const payoutAmount =
-        Number(circle.contribution_amount) * membersCount;
-
-      // 5c️⃣ Insert payout (idempotent)
-      await client.query(
-        `
-        INSERT INTO payouts (
-          circle_id,
-          user_id,
-          round_number,
-          amount,
-          
-          created_at
-        )
-        VALUES ($1,$2,$3,$4,NOW())
-        ON CONFLICT (circle_id, round_number) DO NOTHING
-        `,
-        [
-          circle.id,
-          recipientRes.rows[0].user_id,
-          round_number,
-          payoutAmount,
-          ,
-        ]
-      );
+      
     }
-
 
     await client.query('COMMIT');
 
