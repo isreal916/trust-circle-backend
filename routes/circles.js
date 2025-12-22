@@ -1,42 +1,11 @@
 const express = require("express");
 const pool = require("../db.js");
-
+const  {upsertUser}  = require("../utils/getUserByAddress.js");
 const router = express.Router();
 
-/**
- * Upsert user (wallet + optional display name)
- * - Inserts if not exists
- * - Updates name only if empty
- */
-async function upsertUser(client, wallet, displayName = null) {
-  // Try insert
-  const insertResult = await client.query(
-    `
-    INSERT INTO users (sui_address, display_name, created_at)
-    VALUES ($1, $2, NOW())
-    ON CONFLICT (sui_address) DO NOTHING
-    RETURNING *
-    `,
-    [wallet, displayName]
-  );
 
-  if (insertResult.rows.length > 0) {
-    return insertResult.rows[0];
-  }
 
-  // Update name only if not set
-  const updateResult = await client.query(
-    `
-    UPDATE users
-    SET display_name = COALESCE(display_name, $2)
-    WHERE sui_address = $1
-    RETURNING *
-    `,
-    [wallet, displayName]
-  );
-
-  return updateResult.rows[0];
-}
+ 
 
 /**
  * Sync circle after Sui transaction
@@ -45,8 +14,8 @@ router.post("/sync", async (req, res) => {
   const {
     sui_object_id,
     creator_address,
-    members, // [{ name, address }]
-    payout_order, // [address]
+    members, // [{ address, name }]
+    payout_order,
 
     name,
     contribution_amount,
@@ -55,20 +24,12 @@ router.post("/sync", async (req, res) => {
     active,
     escrow_object_id,
 
-    // payout-related
     payout_executed,
     tx_digest,
     round_number,
   } = req.body;
 
-  if (
-    !sui_object_id ||
-    !creator_address ||
-    !Array.isArray(members) ||
-    !members.length ||
-    !Array.isArray(payout_order) ||
-    !payout_order.length
-  ) {
+  if (!sui_object_id || !creator_address || !members?.length) {
     return res.status(400).json({ error: "Missing required fields" });
   }
 
@@ -78,7 +39,7 @@ router.post("/sync", async (req, res) => {
     await client.query("BEGIN");
 
     /* ---------- 1️⃣ Upsert creator ---------- */
-    const creator = await upsertUser(client, creator_address, "Creator");
+    const creator = await upsertUser(client, creator_address);
 
     /* ---------- 2️⃣ Normalize members ---------- */
     const normalizedMembers = [...members];
@@ -90,20 +51,16 @@ router.post("/sync", async (req, res) => {
       });
     }
 
-    /* ---------- 3️⃣ Upsert all users ---------- */
-    const usersMap = new Map();
+    /* ---------- 3️⃣ Upsert users ---------- */
+    const userMap = new Map();
 
-    for (const member of normalizedMembers) {
-      const user = await upsertUser(
-        client,
-        member.address,
-        member.name || null
-      );
-      usersMap.set(member.address, user.id);
+    for (const m of normalizedMembers) {
+      const user = await upsertUser(client, m.address);
+      userMap.set(m.address, user.id);
     }
 
     /* ---------- 4️⃣ Upsert circle ---------- */
-    const circleResult = await client.query(
+    const circleRes = await client.query(
       `
       INSERT INTO circles (
         sui_object_id,
@@ -116,7 +73,8 @@ router.post("/sync", async (req, res) => {
         escrow_object_id
       )
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-      ON CONFLICT (sui_object_id) DO UPDATE SET
+      ON CONFLICT (sui_object_id)
+      DO UPDATE SET
         current_round = EXCLUDED.current_round,
         total_rounds = EXCLUDED.total_rounds,
         contribution_amount = EXCLUDED.contribution_amount,
@@ -136,12 +94,14 @@ router.post("/sync", async (req, res) => {
       ]
     );
 
-    const circleId = circleResult.rows[0].id;
+    const circleId = circleRes.rows[0].id;
 
-    /* ---------- 5️⃣ Insert memberships ---------- */
+    /* ---------- 5️⃣ Memberships (WITH NAME) ---------- */
     for (let i = 0; i < payout_order.length; i++) {
       const wallet = payout_order[i];
-      const userId = usersMap.get(wallet);
+      const userId = userMap.get(wallet);
+      const member = normalizedMembers.find(m => m.address === wallet);
+
       if (!userId) continue;
 
       await client.query(
@@ -149,36 +109,35 @@ router.post("/sync", async (req, res) => {
         INSERT INTO memberships (
           user_id,
           circle_id,
+          display_name,
           role,
           payout_position,
           joined_at
         )
-        VALUES ($1,$2,'member',$3,NOW())
+        VALUES ($1,$2,$3,'member',$4,NOW())
         ON CONFLICT (user_id, circle_id)
-        DO UPDATE SET payout_position = EXCLUDED.payout_position
+        DO UPDATE SET
+          payout_position = EXCLUDED.payout_position,
+          display_name = EXCLUDED.display_name
         `,
-        [userId, circleId, i + 1]
+        [userId, circleId, member?.name || null, i + 1]
       );
     }
 
-    /* ---------- 6️⃣ Record payout if executed ---------- */
-    if (payout_executed === true ) {
-      const recipientResult = await client.query(
+    /* ---------- 6️⃣ Record payout ---------- */
+    if (payout_executed === true) {
+      const recipientRes = await client.query(
         `
         SELECT user_id
         FROM memberships
         WHERE circle_id = $1
           AND payout_position = $2
-        LIMIT 1
         `,
         [circleId, current_round]
       );
 
-      const recipient = recipientResult.rows[0];
-
-      if (recipient) {
-        const payoutAmount =
-          Number(contribution_amount) * normalizedMembers.length;
+      if (recipientRes.rows[0]) {
+        const amount = Number(contribution_amount) * normalizedMembers.length;
 
         await client.query(
           `
@@ -194,9 +153,9 @@ router.post("/sync", async (req, res) => {
           `,
           [
             circleId,
-            recipient.user_id,
+            recipientRes.rows[0].user_id,
             round_number,
-            payoutAmount,
+            amount,
             tx_digest,
           ]
         );
@@ -205,15 +164,10 @@ router.post("/sync", async (req, res) => {
 
     await client.query("COMMIT");
 
-    res.json({
-      success: true,
-      circle_id: circleId,
-      members: normalizedMembers.length,
-    });
-
+    res.json({ success: true, circle_id: circleId });
   } catch (err) {
     await client.query("ROLLBACK");
-    console.error("Sync error:", err);
+    console.error(err);
     res.status(500).json({ error: "Internal server error" });
   } finally {
     client.release();
@@ -221,13 +175,14 @@ router.post("/sync", async (req, res) => {
 });
 
 
+
 router.get("/:circleId", async (req, res) => {
   const { circleId } = req.params;
   const client = await pool.connect();
 
   try {
-    /* ---------- 1️⃣ Circle ---------- */
-    const circleResult = await client.query(
+    /* ---------- Circle ---------- */
+    const circleRes = await client.query(
       `
       SELECT id, name, contribution_amount, current_round, total_rounds, active
       FROM circles
@@ -236,23 +191,21 @@ router.get("/:circleId", async (req, res) => {
       [circleId]
     );
 
-    if (circleResult.rowCount === 0) {
+    if (!circleRes.rows[0]) {
       return res.status(404).json({ error: "Circle not found" });
     }
 
-    const circle = circleResult.rows[0];
+    const circle = circleRes.rows[0];
 
-    /* ---------- 2️⃣ Members + paid status ---------- */
-    const membersResult = await client.query(
+    /* ---------- Members ---------- */
+    const membersRes = await client.query(
       `
       SELECT
-        u.id AS user_id,
         u.sui_address AS wallet,
-        u.display_name AS name,
+        m.display_name AS name,
         m.payout_position,
         EXISTS (
-          SELECT 1
-          FROM contributions c
+          SELECT 1 FROM contributions c
           WHERE c.circle_id = m.circle_id
             AND c.user_id = m.user_id
             AND c.round_number = $2
@@ -265,46 +218,50 @@ router.get("/:circleId", async (req, res) => {
       [circleId, circle.current_round]
     );
 
-    const members = membersResult.rows;
-
-    /* ---------- 3️⃣ Paid / Unpaid ---------- */
+    const members = membersRes.rows;
     const paid = members.filter(m => m.has_paid_current_round);
     const unpaid = members.filter(m => !m.has_paid_current_round);
 
-    /* ---------- 4️⃣ Contribution activity ---------- */
+    /* ---------- Contributions ---------- */
     const contributions = await client.query(
       `
       SELECT
         'contribution' AS type,
-        u.display_name AS user,
+        m.display_name AS user,
         u.sui_address AS wallet,
         c.round_number AS round,
+        c.amount,
         c.created_at
       FROM contributions c
       JOIN users u ON u.id = c.user_id
+      JOIN memberships m
+        ON m.user_id = u.id
+       AND m.circle_id = c.circle_id
       WHERE c.circle_id = $1
-      `,
-      [circleId]
+      `
+      ,[circleId]
     );
 
-    /* ---------- 5️⃣ Payout activity (REAL SOURCE) ---------- */
+    /* ---------- Payouts ---------- */
     const payouts = await client.query(
       `
       SELECT
         'payout' AS type,
-        u.display_name AS user,
+        m.display_name AS user,
         u.sui_address AS wallet,
         p.round_number AS round,
         p.amount,
         p.created_at
       FROM payouts p
       JOIN users u ON u.id = p.user_id
+      JOIN memberships m
+        ON m.user_id = u.id
+       AND m.circle_id = p.circle_id
       WHERE p.circle_id = $1
       `,
       [circleId]
     );
 
-    /* ---------- 6️⃣ Merge + sort ---------- */
     const activity = [...contributions.rows, ...payouts.rows]
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
       .slice(0, 20);
@@ -312,19 +269,17 @@ router.get("/:circleId", async (req, res) => {
     res.json({
       circle,
       members,
-      round_status: {
-        paid,
-        unpaid,
-      },
+      round_status: { paid, unpaid },
       activity,
     });
   } catch (err) {
-    console.error("Circle details error:", err);
+    console.error(err);
     res.status(500).json({ error: "Internal server error" });
   } finally {
     client.release();
   }
 });
+
 
 
 

@@ -13,8 +13,7 @@ let  pool  = require('../db.js');
   return result.rows[0] || null;
 }
  async function upsertUser(client, wallet) {
-  // 1️⃣ Try to insert the user
-  const insertResult = await client.query(
+  const insert = await client.query(
     `
     INSERT INTO users (sui_address, created_at)
     VALUES ($1, NOW())
@@ -24,15 +23,14 @@ let  pool  = require('../db.js');
     [wallet]
   );
 
-  // 2️⃣ If inserted, return it
-  if (insertResult.rows[0]) return insertResult.rows[0];
+  if (insert.rows[0]) return insert.rows[0];
 
-  // 3️⃣ If already exists, fetch and return
-  const existingResult = await client.query(
+  const existing = await client.query(
     `SELECT * FROM users WHERE sui_address = $1`,
     [wallet]
   );
-  return existingResult.rows[0];
+
+  return existing.rows[0];
 }
 
 
